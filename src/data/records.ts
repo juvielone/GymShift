@@ -9,6 +9,7 @@ import type { CorrectionRequest, DateString, Extension, Flag, Note, Photo, Shift
 import { approvedShiftMinutes, compareTs, localDate } from '@/lib/rules'
 import { zonedTimestamp } from '@/lib/format'
 import { isVoided, shiftSession, shiftSessions, unscheduledSessions, voidedSessions, type AttendanceSession, type ClockedSession, type VoidedSession } from './attendance'
+import { isShiftPhoto } from './photos'
 import { canActOn, copy, db, requireUser, roleOf, serverNow } from './store'
 
 export interface ShiftRecord {
@@ -49,6 +50,8 @@ function build(shift: Shift): ShiftRecord {
   const byOldest = <T>(rows: T[], ts: (r: T) => Timestamp) => [...rows].sort((a, b) => compareTs(ts(a), ts(b)))
   const session = shiftSession(shift)
   const eventIds = new Set(db.clockEvents.filter((e) => e.shift_id === shift.id).map((e) => e.id))
+  // Flags raised while a clock event was off the roster have no shift; once it's linked they belong here too.
+  const onShift = (f: Flag) => f.shift_id === shift.id || (f.shift_id === null && f.clock_event_id !== null && eventIds.has(f.clock_event_id))
   return {
     id: shift.id,
     date: shift.date,
@@ -71,7 +74,7 @@ function build(shift: Shift): ShiftRecord {
       db.settings,
     ),
     photos: byOldest(
-      db.photos.filter((p) => p.shift_id === shift.id && p.removed_at === null),
+      db.photos.filter((p) => isShiftPhoto(p, shift.id) && p.removed_at === null),
       (p) => p.uploaded_at,
     ),
     notes: byOldest(
@@ -79,7 +82,7 @@ function build(shift: Shift): ShiftRecord {
       (n) => n.created_at,
     ),
     flags: byOldest(
-      db.flags.filter((f) => f.shift_id === shift.id),
+      db.flags.filter(onShift),
       (f) => f.created_at,
     ),
   }

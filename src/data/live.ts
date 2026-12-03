@@ -7,6 +7,7 @@ import { createClient, FunctionsFetchError, FunctionsHttpError, type SupabaseCli
 import type {
   Availability,
   ClockEvent,
+  ClockLink,
   ClockVoid,
   Correction,
   CorrectionReason,
@@ -95,7 +96,7 @@ let refreshApplied = 0
 /** Reload everything this person may see. Small on purpose: about 7 people and a few fortnights. */
 async function refresh(): Promise<void> {
   const started = ++refreshesStarted
-  const [roles, users, userContacts, settings, availability, shifts, shiftChanges, clockEvents, corrections, clockVoids, correctionRequests, flags, extensions, swaps, photos, notes, shiftInstructions, shiftInstructionReads] =
+  const [roles, users, userContacts, settings, availability, shifts, shiftChanges, clockEvents, corrections, clockVoids, clockLinks, correctionRequests, flags, extensions, swaps, photos, notes, shiftInstructions, shiftInstructionReads] =
     await Promise.all([
     rows<RoleRow>('roles'),
     rows<User>('users'),
@@ -107,6 +108,7 @@ async function refresh(): Promise<void> {
     rows<ClockEvent>('clock_events'),
     rows<Correction>('corrections'),
     rows<ClockVoid>('clock_voids'),
+    rows<ClockLink>('clock_links'),
     rows<CorrectionRequest>('correction_requests'),
     rows<Flag>('flags'),
     rows<Extension>('extensions'),
@@ -131,6 +133,7 @@ async function refresh(): Promise<void> {
     clockEvents,
     corrections,
     clockVoids,
+    clockLinks,
     correctionRequests,
     flags,
     extensions,

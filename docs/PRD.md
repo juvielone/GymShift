@@ -92,8 +92,9 @@ Nine features, ordered by build priority. Each acceptance criterion is a test th
 
 *As a cleaner, I want to clock in and out in one tap so that my hours are recorded without sending photos.*
 
-- Clocking in links to the cleaner's shift for that day, if one exists.
-- Unscheduled clock-ins are allowed but flagged.
+- Clocking in links to the cleaner's shift in that slot: their published shift whose rostered start is nearest, within 6 hours either way (`shift_link_window_min`), that nobody has clocked into yet. The roster time is a guide, so this picks Morning or Night, not punctuality; a clock-in after midnight belongs to the night shift of the evening before. *(Decided 3 Dec 2026.)*
+- A shift rostered late (published, moved or given to someone after they had already clocked in for it) picks up that clock-in, so one shift never shows as "Not rostered" plus "Didn't clock in". The clock-in's times, location and photos don't change; the link is logged (who, when, why). *(Decided 3 Dec 2026, after the 16–29 Nov fortnight was published on 18 Nov.)*
+- Unscheduled clock-ins (no shift in that slot) are allowed but flagged.
 - The server records the time (the phone's clock is never trusted), plus latitude, longitude, GPS accuracy, and distance from the gym.
 - If location is denied or times out, the clock-in still saves and is flagged as having no location.
 - Location is captured only at the moment of clocking in or out, never continuously.

@@ -32,6 +32,11 @@ export interface SiteSettings {
   late_photo_min_days: number
   /** A clock-in further than this from the rostered start asks first, and is flagged (default 90). */
   start_mismatch_min: number
+  /**
+   * How far a clock-in may be from a shift's rostered start, either way, and still belong to that shift (default 360).
+   * Decides Morning or Night, not punctuality: further away, it is time off the roster.
+   */
+  shift_link_window_min: number
   /** A session shorter than this is flagged (default 2). */
   /** Minutes over the approved length allowed before the over-length flag (default 10). Flag only: every minute is paid. */
   over_length_grace_min: number

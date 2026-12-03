@@ -21,6 +21,7 @@ export const settings: SiteSettings = {
   photo_retention_months: 6,
   late_photo_min_days: 2,
   start_mismatch_min: 90,
+  shift_link_window_min: 360,
   short_session_flag_min: 2,
   over_length_grace_min: 10,
   auto_close_after_min: 120,

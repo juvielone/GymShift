@@ -11,6 +11,7 @@ import {
   getSettings,
   getShift,
   getShiftAttendance,
+  getShiftToClockInto,
   getShifts,
   getUpcomingShifts,
   refreshData,
@@ -18,7 +19,7 @@ import {
 } from '@/data'
 import type { EffectiveClockEvent, PhotoTarget } from '@/data'
 import type { CorrectionRequest, Extension, Note, Photo, Shift, SiteSettings, Timestamp, User } from '@/types'
-import { approvedShiftMinutes, compareTs, localDate, minutesBetween, photoWindowClosesAt, photoWindowStart } from '@/lib/rules'
+import { approvedShiftMinutes, compareTs, localDate, minutesBetween, photoWindowClosesAt, photoWindowStart, shiftStartAt } from '@/lib/rules'
 import { getLocationPermission } from '@/lib/geolocation'
 
 /** What to tell the cleaner about location before they tap. 'unknown' keeps the plain text. */
@@ -83,12 +84,13 @@ async function loadHome(): Promise<CleanerHome> {
   const now = serverNow()
   const today = localDate(now, settings)
 
-  const [todayShifts, allEvents, upcomingAll, permission, requests] = await Promise.all([
+  const [todayShifts, allEvents, upcomingAll, permission, requests, slotShift] = await Promise.all([
     getShifts({ userId: user.id, status: 'published', from: today, to: today }),
     getEffectiveClockEvents({ userId: user.id, includeVoided: true }),
     getUpcomingShifts(user.id, 8),
     getLocationPermission(),
     getCorrectionRequests({ userId: user.id }),
+    getShiftToClockInto(user.id),
   ])
   // Voided events count nowhere: after a void they're back to "not clocked in".
   const events = allEvents.filter((e) => !e.voided)
@@ -124,6 +126,11 @@ async function loadHome(): Promise<CleanerHome> {
     phase = { kind: 'on', session: await buildSession(await linkedShift(last), last, null) }
   }
 
+  // Before clocking in: the shift a clock-in now would join (its slot). After midnight that can be last night's.
+  if (!phase && slotShift) phase = { kind: 'before', shift: slotShift }
+  // A shift whose slot has passed can't be clocked into any more: a clock-in now would be off the roster.
+  const slotPassed = (shift: Shift) => minutesBetween(shiftStartAt(shift, settings), now) > settings.shift_link_window_min
+
   let lastDone: Session | null = null
   const doneIds = new Set<string>()
   for (const shift of todayShifts) {
@@ -132,7 +139,7 @@ async function loadHome(): Promise<CleanerHome> {
     if (clockIn && att?.clock_out) {
       doneIds.add(shift.id)
       lastDone = await buildSession(shift, clockIn, att.clock_out)
-    } else if (!phase && !clockIn) {
+    } else if (!phase && !clockIn && !slotPassed(shift)) {
       phase = { kind: 'before', shift }
     }
   }

@@ -11,13 +11,13 @@ import {
   isOffStart,
   isOverWithoutExtension,
   isShortSession,
-  localDate,
   minutesBetween,
   minutesFromStart,
   shiftStartAt,
 } from '@/lib/rules'
 import { formatClock } from '@/lib/format'
-import { effectiveTime, hasPendingVoid, isVoided, openClockIn } from './attendance'
+import { effectiveTime, openClockIn } from './attendance'
+import { shiftForClockIn } from './clockLinks'
 import { raiseFlag } from './flags'
 import { copy, db, newId, requireFreshClock, requireUser, serverNow } from './store'
 
@@ -82,19 +82,17 @@ export function appendEvent(userId: Uuid, shiftId: Uuid | null, kind: ClockKind,
   return { event, flags }
 }
 
-/** A clock-in that holds its shift: not voided, and not waiting on a void request. */
-const holdsShift = (e: ClockEvent) => e.kind === 'in' && !isVoided(e.id) && !hasPendingVoid(e.id)
-
-/** The published shift today (site timezone) a clock-in now would link to: the earliest with no clock-in holding it. */
+/** The published shift a clock-in now would link to: the one in its slot (shiftForClockIn() in clockLinks.ts). */
 export function shiftToLink(userId: Uuid, now: Timestamp): Shift | undefined {
-  const today = localDate(now, db.settings)
-  return db.shifts
-    .filter((s) => s.assigned_user_id === userId && s.status === 'published' && s.date === today)
-    .filter((s) => !db.clockEvents.some((e) => e.shift_id === s.id && holdsShift(e)))
-    .sort((a, b) => a.start_time.localeCompare(b.start_time))[0]
+  return shiftForClockIn(userId, now)
 }
 
-/** Links to the user's shift for today with no clock-in holding it; otherwise unscheduled. Never a second open clock-in. */
+/** For the home screen: the shift a clock-in right now would belong to, if any. */
+export async function getShiftToClockInto(userId: Uuid): Promise<Shift | null> {
+  return copy(shiftToLink(userId, serverNow()) ?? null)
+}
+
+/** Links to the user's shift in this slot with no clock-in holding it; otherwise unscheduled. Never a second open clock-in. */
 export async function clockIn(userId: Uuid, location: ClockLocation): Promise<ClockResult> {
   requireUser(userId)
   await requireFreshClock()
@@ -135,6 +133,13 @@ export async function clockOut(userId: Uuid, location: ClockLocation): Promise<C
   const open = openClockIn(userId)
   const { event, flags } = appendEvent(userId, open?.shift_id ?? null, 'out', location)
   if (!open) return copy({ event, flags })
+
+  // The clock-out a "no clock-out" flag asked about is here now. Time over the approved length is flagged below.
+  for (const f of db.flags) {
+    if (f.clock_event_id === open.id && f.kind === 'missing_clock_out' && f.resolved_at === null) {
+      Object.assign(f, { resolved_at: event.server_time, resolved_by: userId, resolved_note: `Clocked out ${formatClock(event.server_time, db.settings.timezone)}` })
+    }
+  }
 
   const worked = minutesBetween(effectiveTime(open), event.server_time)
   if (isShortSession(worked, db.settings)) {

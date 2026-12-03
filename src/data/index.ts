@@ -80,7 +80,7 @@ export const removeShift = persisted(shifts.removeShift, (l) => l.removeShift)
 export const copyFortnight = persisted(shifts.copyFortnight, (l) => l.copyFortnight)
 export const publishFortnight = persisted(shifts.publishFortnight, (l) => l.publishFortnight)
 
-export { getClockEvents, AlreadyClockedInError } from './clockEvents'
+export { getClockEvents, getShiftToClockInto, AlreadyClockedInError } from './clockEvents'
 export type { ClockLocation, ClockResult } from './clockEvents'
 export const clockIn = persisted(clockEvents.clockIn, (l) => l.clockIn)
 export const clockOut = persisted(clockEvents.clockOut, (l) => l.clockOut)

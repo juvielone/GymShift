@@ -1358,6 +1358,215 @@ test('days off: set from tomorrow on, replaced as a whole, only your own', async
 // Supabase loads pg_safeupdate for the app's requests: an UPDATE or DELETE without a WHERE fails there (error
 // 21000), even inside a function, though PGlite here would run it. So every function in the database is read
 // back and each UPDATE / DELETE statement must have a WHERE. (update_site_location broke live this way.)
+// ---- Clock-ins find their shift by its slot (24_link_clock_ins) ----
+
+/** Runs fn on a database of its own, so its shifts can use today's slots (one Morning and one Night a day). */
+async function onFreshDb(fn) {
+  const shared = db
+  db = await freshDb()
+  try {
+    await fn()
+  } finally {
+    await db.close()
+    db = shared
+  }
+}
+
+/** A published shift starting `minutesAgo` before now (negative = later today), 3 hours long. */
+async function shiftAt(minutesAgo, type, user, options = {}) {
+  const t = await startingAgo(minutesAgo)
+  return addShift({ date: t.date, type, user, start: t.start, end: t.end, ...options })
+}
+
+/** A timestamp from SQL, e.g. `now() - interval '1 hour'`, as text the database reads back exactly. */
+const sqlTime = async (expr, params = []) => (await db.query(`select (${expr})::timestamptz::text as t`, params)).rows[0].t
+
+/** A clock event made at `at` with no shift, as the phone would have saved it off the roster (with its flag). */
+async function offRosterEvent(user, kind, at) {
+  return owner(null, async (tx) => {
+    const id = (await tx.query(`insert into clock_events (user_id, kind, server_time, location_status) values ($1, $2, $3, 'denied') returning id`, [user, kind, at])).rows[0].id
+    if (kind === 'in') await tx.query(`insert into flags (kind, user_id, clock_event_id, detail) values ('unscheduled', $1, $2, 'Clock-in with no rostered shift')`, [user, id])
+    return id
+  })
+}
+
+const eventShift = async (id) => (await db.query(`select shift_id from clock_events where id = $1`, [id])).rows[0].shift_id
+const flagsOn = async (where, params) => (await db.query(`select kind, detail, resolved_at, resolved_by, resolved_note from flags where ${where} order by created_at, kind`, params)).rows
+
+test('slot: on time, or early or late in the same slot, a clock-in links to the shift', async () => {
+  await onFreshDb(async () => {
+    // On time.
+    const joshShift = await shiftAt(5, 'morning', JOSH)
+    const josh = await clock(JOSH, 'in', { lat: GYM.lat, lng: GYM.lng, accuracy: 10 })
+    assert.equal(josh.event.shift_id, joshShift)
+    assert.deepEqual(josh.flags, [])
+
+    // 2h 30m early: still this shift, with a note for Carly.
+    const kyleShift = await shiftAt(-150, 'night', KYLE)
+    const kyle = await clock(KYLE, 'in', { lat: GYM.lat, lng: GYM.lng, accuracy: 10 })
+    assert.equal(kyle.event.shift_id, kyleShift)
+    assert.deepEqual(kyle.flags.map((f) => f.kind), ['off_start'])
+    // Shift starts are whole minutes, so the gap reads a minute either side depending on the second the test runs.
+    assert.match(kyle.flags[0].detail, /^Clock-in 2h (29|30)m before the \d{1,2}:\d\d [ap]m start$/)
+  })
+  await onFreshDb(async () => {
+    // 3h 20m late: still this shift.
+    const shift = await shiftAt(200, 'night', JOSH)
+    const r = await clock(JOSH, 'in', { lat: GYM.lat, lng: GYM.lng, accuracy: 10 })
+    assert.equal(r.event.shift_id, shift)
+    assert.match(r.flags.find((f) => f.kind === 'off_start').detail, /^Clock-in 3h (20|21)m after/)
+  })
+})
+
+test('slot: of two shifts the nearer start wins; one already clocked into is skipped', async () => {
+  await onFreshDb(async () => {
+    const morning = await shiftAt(300, 'morning', JOSH)
+    const night = await shiftAt(-330, 'night', JOSH)
+    assert.equal((await clock(JOSH, 'in', { status: 'denied' })).event.shift_id, morning)
+    await clock(JOSH, 'out', { status: 'denied' })
+    assert.equal((await clock(JOSH, 'in', { status: 'denied' })).event.shift_id, night)
+  })
+})
+
+test('slot: truly off the roster stays "Not rostered"; a shift nobody clocked into is still missed', async () => {
+  await onFreshDb(async () => {
+    // Josh's shift starts in 7 hours: outside the 6-hour window, so this clock-in is extra time.
+    const joshShift = await shiftAt(-420, 'night', JOSH)
+    const josh = await clock(JOSH, 'in', { status: 'denied' })
+    assert.equal(josh.event.shift_id, null)
+    assert.ok(josh.flags.some((f) => f.kind === 'unscheduled'))
+    // No shift at all.
+    const gladys = await clock(GLADYS, 'in', { status: 'denied' })
+    assert.equal(gladys.event.shift_id, null)
+    assert.ok(gladys.flags.some((f) => f.kind === 'unscheduled'))
+    // Kyle's shift started 2 hours ago and he never came: a no-show, and Josh's time didn't land on it.
+    const kyleShift = await shiftAt(120, 'morning', KYLE)
+    await db.query(`select private.raise_due_flags()`)
+    assert.deepEqual((await flagsOn(`shift_id = $1 and kind = 'no_show'`, [kyleShift])).length, 1)
+    assert.equal((await db.query(`select count(*)::int as n from clock_events where shift_id = $1`, [kyleShift])).rows[0].n, 0)
+    assert.equal((await db.query(`select count(*)::int as n from clock_events where shift_id = $1`, [joshShift])).rows[0].n, 0)
+  })
+})
+
+test('slot: overnight, a night shift owns its clock-out after midnight and a clock-in after midnight', async () => {
+  await onFreshDb(async () => {
+    const yesterday = (await db.query(`select ((now() at time zone 'Australia/Sydney')::date - 1)::text as d`)).rows[0].d
+    const dayBefore = (await db.query(`select ((now() at time zone 'Australia/Sydney')::date - 2)::text as d`)).rows[0].d
+    const local = (day, time) => sqlTime(`($1::date + $2::time) at time zone 'Australia/Sydney'`, [day, time])
+
+    // Josh: in at 10:55 pm, out at 1:54 am the next day. Rostered (in time) for 9:00 pm that evening.
+    const joshIn = await offRosterEvent(JOSH, 'in', await local(dayBefore, '22:55'))
+    const joshOut = await offRosterEvent(JOSH, 'out', await local(yesterday, '01:54'))
+    const joshShift = await addShift({ date: dayBefore, type: 'night', user: JOSH, start: '21:00', end: '00:00' })
+    assert.equal(await eventShift(joshIn), joshShift)
+    assert.equal(await eventShift(joshOut), joshShift)
+    assert.match((await flagsOn(`clock_event_id = $1 and kind = 'off_start'`, [joshIn]))[0].detail, /^Clock-in 1h 55m after the 9:00 pm start$/)
+
+    // Kyle: in at 12:30 am, rostered for 9:00 pm the evening before. Belongs to that night, not the new day.
+    const kyleAt = await local(yesterday, '00:30')
+    const kyleIn = await offRosterEvent(KYLE, 'in', kyleAt)
+    const kyleShift = await addShift({ date: dayBefore, type: 'morning', user: KYLE, start: '21:00', end: '00:00' })
+    assert.equal(await eventShift(kyleIn), kyleShift)
+    // Same rule at clock-in time.
+    assert.equal((await db.query(`select (private.slot_shift_for($1, $2::timestamptz)).id as id`, [GLADYS, kyleAt])).rows[0].id, null)
+  })
+})
+
+test('rostered late: publishing links the clock-in already made; times, photos and hours stay as they were', async () => {
+  await onFreshDb(async () => {
+    // Josh worked 3h 20m off the roster (the roster wasn't published yet), with a photo on his clock-in.
+    const joshIn = await offRosterEvent(JOSH, 'in', await sqlTime(`now() - interval '205 minutes'`))
+    const joshOut = await offRosterEvent(JOSH, 'out', await sqlTime(`now() - interval '5 minutes'`))
+    await owner(null, (tx) =>
+      tx.query(`insert into photos (clock_event_id, user_id, storage_path, size_bytes, expires_at) values ($1, $2, 'shifts/x/a.jpg', 1000, now() + interval '6 months')`, [joshIn, JOSH]),
+    )
+    // Kyle came 7 hours before his shift: that's not the shift.
+    const kyleIn = await offRosterEvent(KYLE, 'in', await sqlTime(`now() - interval '60 minutes'`))
+    const before = (await db.query(`select id, server_time, location_status from clock_events order by id`)).rows
+    const minutes = (await db.query(`select private.session_min($1, $2) as m`, [joshIn, joshOut])).rows[0].m
+
+    // Carly publishes afterwards: Josh's shift started 3h 20m ago, Kyle's starts in 6h.
+    const joshShift = await shiftAt(200, 'night', JOSH, { publish: false })
+    const kyleShift = await shiftAt(-360, 'morning', KYLE, { publish: false })
+    const fortnight = (await db.query(`select fortnight_start::text as f from shifts where id = $1`, [joshShift])).rows[0].f
+    await as(CARLY, (tx) => tx.query(`select * from public.publish_fortnight($1)`, [fortnight]))
+
+    assert.equal(await eventShift(joshIn), joshShift)
+    assert.equal(await eventShift(joshOut), joshShift)
+    assert.equal(await eventShift(kyleIn), null)
+    assert.equal((await db.query(`select id from shifts where id = $1`, [kyleShift])).rows.length, 1)
+
+    // Logged: which shift, who, why.
+    const links = (await db.query(`select clock_event_id, shift_id, linked_by, reason from clock_links order by linked_at, clock_event_id`)).rows
+    assert.equal(links.length, 2)
+    for (const l of links) assert.deepEqual([l.shift_id, l.linked_by, l.reason], [joshShift, CARLY, 'Linked when the shift was published'])
+
+    // Nothing else changed: times, places, the photo, the hours.
+    assert.deepEqual((await db.query(`select id, server_time, location_status from clock_events order by id`)).rows, before)
+    const photo = (await db.query(`select shift_id, clock_event_id, removed_at from photos where user_id = $1`, [JOSH])).rows[0]
+    assert.deepEqual(photo, { shift_id: null, clock_event_id: joshIn, removed_at: null })
+    assert.equal((await db.query(`select private.session_min($1, $2) as m`, [joshIn, joshOut])).rows[0].m, minutes)
+
+    // Flags: "not rostered" answered; no "far from start" (the start wasn't on the roster yet); over-length checked.
+    const unscheduled = (await flagsOn(`clock_event_id = $1 and kind = 'unscheduled'`, [joshIn]))[0]
+    assert.equal(unscheduled.resolved_by, CARLY)
+    assert.equal(unscheduled.resolved_note, 'Linked to the rostered shift')
+    assert.deepEqual(await flagsOn(`clock_event_id = $1 and kind = 'off_start'`, [joshIn]), [])
+    assert.equal((await flagsOn(`clock_event_id = $1 and kind = 'over_without_extension'`, [joshOut]))[0].detail, 'Recorded 3h 20m; approved 3h 0m')
+    // Kyle's stays open: still really off the roster.
+    assert.equal((await flagsOn(`clock_event_id = $1 and kind = 'unscheduled'`, [kyleIn]))[0].resolved_at, null)
+
+    // The worked shift is never a no-show.
+    await db.query(`select private.raise_due_flags()`)
+    assert.deepEqual(await flagsOn(`shift_id = $1 and kind = 'no_show'`, [joshShift]), [])
+  })
+})
+
+test('moving a shift onto a clock-in links it; a filled shift can never be changed again', async () => {
+  await onFreshDb(async () => {
+    const joshIn = await offRosterEvent(JOSH, 'in', await sqlTime(`now() - interval '60 minutes'`))
+    // Rostered at a time 7 hours away: not this clock-in.
+    const shift = await shiftAt(-420, 'night', JOSH)
+    assert.equal(await eventShift(joshIn), null)
+    // Carly moves it to when Josh actually came.
+    const t = await startingAgo(60)
+    await as(CARLY, (tx) => tx.query(`select public.update_shift($1, null, null, $2::time, $3::time, null)`, [shift, t.start, t.end]))
+    assert.equal(await eventShift(joshIn), shift)
+    assert.equal((await db.query(`select reason from clock_links where clock_event_id = $1`, [joshIn])).rows[0].reason, 'Linked when the shift was moved')
+
+    // Fill once: never emptied, never changed, never filled without its log row, never deleted.
+    await rejects(db.query(`update clock_events set shift_id = null where id = $1`, [joshIn]), /clock_events rows are never updated/)
+    const other = await shiftAt(-60, 'morning', KYLE)
+    await rejects(db.query(`update clock_events set shift_id = $2 where id = $1`, [joshIn, other]), /clock_events rows are never updated/)
+    const kyleIn = await offRosterEvent(KYLE, 'in', await sqlTime(`now() - interval '500 minutes'`))
+    await rejects(db.query(`update clock_events set shift_id = $2 where id = $1`, [kyleIn, other]), /clock_events rows are never updated/)
+    await rejects(db.query(`delete from clock_events where id = $1`, [joshIn]), /clock_events rows are never deleted/)
+    await rejects(db.query(`update clock_links set reason = 'x' where clock_event_id = $1`, [joshIn]), /clock_links rows are never updated/)
+    // The app can read its own links, and write none.
+    assert.equal((await as(JOSH, (tx) => tx.query(`select count(*)::int as n from clock_links`))).rows[0].n, 1)
+    assert.equal((await as(KYLE, (tx) => tx.query(`select count(*)::int as n from clock_links`))).rows[0].n, 0)
+    await rejects(as(JOSH, (tx) => tx.query(`insert into clock_links (clock_event_id, shift_id, reason) values ($1, $2, 'x')`, [kyleIn, other])), /permission denied/)
+  })
+})
+
+test('a late clock-out closes its own "no clock-out" flag; time over is still flagged', async () => {
+  await onFreshDb(async () => {
+    // Zaira, 26 Nov: in 7:27 pm, the flag came at 10:57 pm, out at 11:05 pm (3h 38m).
+    const shift = await shiftAt(218, 'night', JOSH)
+    const joshIn = await owner(null, async (tx) =>
+      (await tx.query(`insert into clock_events (user_id, shift_id, kind, server_time, location_status) values ($1, $2, 'in', now() - interval '218 minutes', 'denied') returning id`, [JOSH, shift])).rows[0].id,
+    )
+    await db.query(`select private.raise_due_flags()`)
+    assert.equal((await flagsOn(`clock_event_id = $1 and kind = 'missing_clock_out'`, [joshIn]))[0].resolved_at, null)
+
+    const r = await clock(JOSH, 'out', { status: 'denied' })
+    const missing = (await flagsOn(`clock_event_id = $1 and kind = 'missing_clock_out'`, [joshIn]))[0]
+    assert.equal(missing.resolved_by, JOSH)
+    assert.match(missing.resolved_note, /^Clocked out \d{1,2}:\d\d [ap]m$/)
+    assert.equal(r.flags.find((f) => f.kind === 'over_without_extension').detail, 'Recorded 3h 38m; approved 3h 0m')
+  })
+})
+
 test('no database function updates or deletes without a WHERE (Supabase refuses it)', async () => {
   const { rows } = await db.query(
     `select n.nspname || '.' || p.proname as fn, p.prosrc as src

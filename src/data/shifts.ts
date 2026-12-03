@@ -2,6 +2,7 @@ import type { DateString, Shift, ShiftChange, ShiftChangeField, ShiftStatus, Shi
 import { addDays, compareTs, defaultEndTime, fortnightStartOf, localDate, shiftStartAt } from '@/lib/rules'
 import { formatClock, formatDateShort } from '@/lib/format'
 import { isVoided } from './attendance'
+import { linkWaitingClockIn } from './clockLinks'
 import { canActOn, copy, db, newId, requireUser, roleOf, serverNow } from './store'
 
 /** Roster permission check, mirroring the planned RLS policy on shifts. */
@@ -92,7 +93,12 @@ export async function updateShift(input: { shiftId: Uuid; changedBy: Uuid; patch
     if (shift.status === 'published') logChange(shift, field, String(next), actor.id, changed_at, input.swapId ?? null)
     Object.assign(shift, { [field]: next })
   }
-  if (shift.status === 'published') resetNoShowOnMove(shift, before, actor.id, changed_at)
+  if (shift.status === 'published') {
+    // Moved onto a clock-in that already happened, or given to whoever clocked in: link it (private.link_on_roster()).
+    const moved = shift.date !== before.date || shift.start_time !== before.start_time || shift.assigned_user_id !== before.assigned_user_id
+    if (moved) linkWaitingClockIn(shift, actor.id, 'Linked when the shift was moved', changed_at)
+    resetNoShowOnMove(shift, before, actor.id, changed_at)
+  }
   return copy(shift)
 }
 
@@ -227,5 +233,7 @@ export async function publishFortnight(input: { fortnightStart: DateString; publ
     s.status = 'published'
     s.published_at = published_at
   }
+  // Rostered late: a clock-in already made in a shift's slot is linked to it (private.link_on_roster()).
+  for (const s of toPublish) linkWaitingClockIn(s, actor.id, 'Linked when the shift was published', published_at)
   return copy(toPublish)
 }

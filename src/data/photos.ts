@@ -14,13 +14,22 @@ import { copy, db, newId, requireUser, roleOf, serverNow } from './store'
 /** What photos are added to: a rostered shift, or the clock-in of time worked off the roster. */
 export type PhotoTarget = { shiftId: Uuid } | { clockInId: Uuid }
 
+/**
+ * Whether a photo belongs to the shift: saved on it, or on one of its clock-ins while that was off the roster (a shift
+ * rostered late keeps the photos taken before it was linked; their rows don't change). Mirrors add_photo() in 24.
+ */
+export function isShiftPhoto(photo: Photo, shiftId: Uuid): boolean {
+  if (photo.shift_id === shiftId) return true
+  return photo.clock_event_id !== null && db.clockEvents.some((e) => e.id === photo.clock_event_id && e.shift_id === shiftId && e.kind === 'in')
+}
+
 /** Shown photos, oldest first. Removed ones only when asked for (the record view). */
 export async function getPhotos(filter: { shiftId?: Uuid; clockInId?: Uuid; userId?: Uuid; includeRemoved?: boolean } = {}): Promise<Photo[]> {
   return copy(
     db.photos
       .filter(
         (p) =>
-          (filter.shiftId === undefined || p.shift_id === filter.shiftId) &&
+          (filter.shiftId === undefined || isShiftPhoto(p, filter.shiftId)) &&
           (filter.clockInId === undefined || p.clock_event_id === filter.clockInId) &&
           (filter.userId === undefined || p.user_id === filter.userId) &&
           (filter.includeRemoved || p.removed_at === null),
@@ -120,7 +129,7 @@ export async function getPhotoWindow(input: PhotoTarget & { userId: Uuid }): Pro
 export function requireCanAddPhoto(input: PhotoTarget & { userId: Uuid }) {
   const { user, holder, now, window } = resolveTarget(input)
   if (window.state === 'closed') throw new Error('Photos for this shift have closed')
-  const sameHolder = (p: Photo) => (holder.shift_id !== null ? p.shift_id === holder.shift_id : p.clock_event_id === holder.clock_event_id)
+  const sameHolder = (p: Photo) => (holder.shift_id !== null ? isShiftPhoto(p, holder.shift_id) : p.clock_event_id === holder.clock_event_id)
   if (db.photos.filter((p) => sameHolder(p) && p.removed_at === null).length >= db.settings.max_photos_per_shift) {
     throw new Error(`A shift can have at most ${db.settings.max_photos_per_shift} photos`)
   }

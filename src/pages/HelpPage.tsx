@@ -80,6 +80,13 @@ function chapters(s: SiteSettings): Chapter[] {
           ],
         },
         {
+          q: "My shift wasn't on the roster when I clocked in",
+          a: [
+            'Clock in anyway. Your time saves and your manager is told.',
+            'Once the shift is added to the roster, your time joins it by itself. Nothing is taken off your hours.',
+          ],
+        },
+        {
           q: 'My phone asks for my location. Do I have to say yes?',
           a: ['Please tap Allow. Your location is only checked at that moment. If you say no, your clock-in still saves, and your manager will check it.'],
         },
