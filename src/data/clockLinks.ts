@@ -1,4 +1,4 @@
-// Which shift a clock-in belongs to: its slot. Mirrors …24_link_clock_ins.sql.
+// Which shift a clock-in belongs to: its slot. Mirrors …25_link_clock_ins.sql.
 // A clock-in belongs to the person's published shift whose rostered start is nearest, within shift_link_window_min
 // either way, and that no other clock-in holds. The roster time is a guide: it picks Morning or Night, not punctuality.
 // A shift rostered late (published, moved or reassigned after the person had clocked in) picks up that clock-in:

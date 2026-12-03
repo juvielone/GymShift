@@ -147,7 +147,7 @@ export function isOffStart(clockIn: Timestamp, shiftStart: Timestamp, settings: 
 /**
  * Whether a clock-in at `at` can belong to a shift starting at `shiftStart`: within shift_link_window_min either way.
  * This picks the slot (Morning or Night), not punctuality; of several shifts the nearest start wins
- * (shiftForClockIn() in src/data/clockLinks.ts, private.slot_shift_for() in …24_link_clock_ins.sql).
+ * (shiftForClockIn() in src/data/clockLinks.ts, private.slot_shift_for() in …25_link_clock_ins.sql).
  */
 export function isInShiftWindow(at: Timestamp, shiftStart: Timestamp, settings: SiteSettings): boolean {
   return Math.abs(minutesBetween(shiftStart, at)) <= settings.shift_link_window_min

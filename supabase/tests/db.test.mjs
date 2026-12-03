@@ -1358,7 +1358,7 @@ test('days off: set from tomorrow on, replaced as a whole, only your own', async
 // Supabase loads pg_safeupdate for the app's requests: an UPDATE or DELETE without a WHERE fails there (error
 // 21000), even inside a function, though PGlite here would run it. So every function in the database is read
 // back and each UPDATE / DELETE statement must have a WHERE. (update_site_location broke live this way.)
-// ---- Clock-ins find their shift by its slot (24_link_clock_ins) ----
+// ---- Clock-ins find their shift by its slot (25_link_clock_ins) ----
 
 /** Runs fn on a database of its own, so its shifts can use today's slots (one Morning and one Night a day). */
 async function onFreshDb(fn) {
