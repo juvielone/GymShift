@@ -1,4 +1,4 @@
-// Trial mode's stand-in for the scheduled job (private.close_forgotten_sessions(), run by pg_cron in the live
+// Trial mode's stand-in for the scheduled job (private.settle_covers() and private.close_forgotten_sessions(), run by pg_cron in the live
 // app): a session still open auto_close_after_min after its expected end (clock-in plus the approved length) is
 // closed AT that end, with a new 'auto' clock-out. Run when the app starts and on each refresh, since a phone has
 // no cron. Demo mode keeps its fixed mock time and seeded cases, so it never runs there.
@@ -6,6 +6,7 @@ import type { ClockEvent } from '@/types'
 import { approvedShiftMinutes, assumedEnd, autoCloseDueAt, compareTs, missingOutDueAt } from '@/lib/rules'
 import { formatClock } from '@/lib/format'
 import { effectiveTime, isVoided, openClockIn, pairedOut } from './attendance'
+import { settleCovers } from './clockLinks'
 import { raiseFlag } from './flags'
 import { db, newId, serverNow } from './store'
 
@@ -16,6 +17,12 @@ const LOOK_BACK_MS = 2 * 86_400_000
 function approvedMin(clockIn: ClockEvent) {
   if (!clockIn.shift_id) return db.settings.standard_shift_min
   return approvedShiftMinutes(db.extensions.filter((e) => e.shift_id === clockIn.shift_id), db.settings)
+}
+
+/** Covers whose shift's no-show time has passed, and waiting clock-ins that can't be one. Returns how many it settled. */
+export function settleWaitingCovers(): number {
+  const now = serverNow()
+  return settleCovers(now, new Date(Date.parse(now) - LOOK_BACK_MS - 86_400_000).toISOString())
 }
 
 /** Closes every forgotten session that has come due. Returns how many it closed. */

@@ -11,6 +11,6 @@ export interface ClockLink {
   /** Whoever published or moved the shift. */
   linked_by: Uuid | null
   linked_at: Timestamp
-  /** "Linked when the shift was published" / "Linked when the shift was moved". */
+  /** "Linked when the shift was published" / "Linked when the shift was moved" / "Covered Josh Lagos". */
   reason: string
 }

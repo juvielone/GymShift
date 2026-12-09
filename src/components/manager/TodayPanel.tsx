@@ -1,5 +1,6 @@
 // Today's shifts on a black pass: who is on, done, not started, or not in yet. Anyone who clocked in off the
-// roster is here too ("Not rostered"), so they never drop out of sight once Carly resolves the flag.
+// roster is here too ("Not rostered"), so they never drop out of sight once Carly resolves the flag. Someone who
+// came for another person's shift reads "Covering Josh?" until Josh's no-show time, then the shift is theirs ("for Josh").
 import { Check, ChevronRight, ClipboardList } from 'lucide-react'
 import type { AttendanceSession } from '@/data'
 import type { Shift, SiteSettings, Timestamp, User } from '@/types'
@@ -20,13 +21,17 @@ export interface TodayRow {
   arriveBy: Timestamp | null
   /** Notes for the shift from Carly or the team lead: true once all are seen, false if any isn't, null for none. */
   noteSeen: boolean | null
+  /** The shift came to `user` as a cover: who it was rostered to. */
+  coveredFor: User | null
+  /** Off the roster, maybe covering: whose shift it may be. */
+  mayCover: User | null
 }
 
 /** Each row opens its record (times, photos, notes) when onOpen is given. */
 export function TodayPanel({ rows, settings, now, onOpen }: { rows: TodayRow[]; settings: SiteSettings; now: Timestamp; onOpen?: (recordId: string) => void }) {
   const tz = settings.timezone
   const rostered = rows.filter((r) => r.shift).length
-  const offRoster = rows.length - rostered
+  const offRoster = rows.filter((r) => !r.shift && !r.mayCover).length
   return (
     <section aria-labelledby="today-title" className="rounded-[18px] bg-pass p-[18px] text-pass-foreground shadow-[0_8px_24px_-12px_rgb(0_0_0/0.45)]">
       <h2 id="today-title" className="text-[15px] font-medium text-pass-muted">
@@ -37,7 +42,7 @@ export function TodayPanel({ rows, settings, now, onOpen }: { rows: TodayRow[]; 
         <p className="mt-2 text-base">No shifts today.</p>
       ) : (
         <ul className="mt-1 divide-y divide-pass-line">
-          {rows.map(({ id, startsAt, shift, user, session, arriveBy, noteSeen }) => {
+          {rows.map(({ id, startsAt, shift, user, session, arriveBy, noteSeen, coveredFor, mayCover }) => {
             const inAt = session?.clock_in?.effective_time
             const outAt = session?.clock_out?.effective_time
             const startTs = startsAt
@@ -79,7 +84,11 @@ export function TodayPanel({ rows, settings, now, onOpen }: { rows: TodayRow[]; 
                 >
                   <span className="min-w-0 flex-1">
                     <span className="block text-base font-medium">
-                      {shortName(user.full_name)} <span className="font-normal text-pass-muted">· {!shift ? 'Not rostered' : shift.type === 'morning' ? 'Morning' : 'Night'}</span>
+                      {shortName(user.full_name)}{' '}
+                      <span className="font-normal text-pass-muted">
+                        · {!shift ? (mayCover ? `Covering ${shortName(mayCover.full_name)}?` : 'Not rostered') : shift.type === 'morning' ? 'Morning' : 'Night'}
+                        {coveredFor && `, for ${shortName(coveredFor.full_name)}`}
+                      </span>
                     </span>
                     <span className="block text-sm text-pass-muted">{line}</span>
                     {noteLine && (

@@ -25,6 +25,7 @@ function logChange(shift: Shift, field: ShiftChangeField, next: string, changedB
     changed_by: changedBy,
     changed_at,
     swap_id: swapId,
+    cover_clock_event_id: null,
   })
 }
 

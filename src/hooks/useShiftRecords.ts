@@ -2,7 +2,7 @@
 // far as records are kept. What a viewer sees is limited in src/data by their role; the person
 // filter is applied here so the picker can show each person's count for the fortnight.
 import { useCallback, useEffect, useState } from 'react'
-import { getCurrentUser, getPermissions, getRecordPeople, getSettings, getShiftRecords, refreshData, serverNow, type ShiftRecord } from '@/data'
+import { getCoveredShifts, getCurrentUser, getPermissions, getRecordPeople, getSettings, getShiftRecords, refreshData, serverNow, type CoveredShift, type ShiftRecord } from '@/data'
 import type { Scope, SiteSettings, Timestamp, User } from '@/types'
 import { addDays, fortnightStartOf, localDate, recordsOldestDate } from '@/lib/rules'
 
@@ -19,6 +19,8 @@ export interface RecordsData {
   people: User[]
   /** Every visible shift in the chosen fortnight, newest first. */
   records: ShiftRecord[]
+  /** Shifts rostered to a visible person that someone else covered, newest first. */
+  covered: CoveredShift[]
 }
 
 export function useShiftRecords() {
@@ -39,12 +41,13 @@ export function useShiftRecords() {
       for (let f = current; f >= oldest; f = addDays(f, -14)) fortnights.push(f)
       const from = fortnight ?? current
       const to = addDays(from, 13) < today ? addDays(from, 13) : today
-      const [role, people, records] = await Promise.all([
+      const [role, people, records, covered] = await Promise.all([
         getPermissions(me.id),
         getRecordPeople(me.id),
         getShiftRecords({ viewerId: me.id, from, to }),
+        getCoveredShifts({ viewerId: me.id, from, to }),
       ])
-      setData({ me, settings, now, today, fortnights, scope: role.view_records_scope, canFix: role.can_correct_attendance, people, records })
+      setData({ me, settings, now, today, fortnights, scope: role.view_records_scope, canFix: role.can_correct_attendance, people, records, covered })
       setError(false)
     } catch {
       setError(true)

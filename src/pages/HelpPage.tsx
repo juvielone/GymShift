@@ -195,6 +195,15 @@ function chapters(s: SiteSettings): Chapter[] {
           ],
         },
         {
+          q: "I'm covering a colleague's shift",
+          a: [
+            'Clock in as usual. The app sees you came for their shift.',
+            `If they haven't clocked in ${formatDuration(s.no_show_after_min)} after their start (or after the time they said they'd arrive), the shift moves to you. Your hours count on it like any shift, and there's nothing to approve.`,
+            'If they come after all, your time still saves and your manager checks it.',
+            'They see that you covered their shift. Nobody else sees your shifts or hours.',
+          ],
+        },
+        {
           q: 'Someone asked me to take their shift',
           a: ['It shows under "Can you take these?". Tap "I\'ll take it" or "Not me". If you say yes, the shift becomes yours once it is approved.'],
         },

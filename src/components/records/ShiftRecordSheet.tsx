@@ -68,10 +68,14 @@ export function ShiftRecordSheet({ record, settings, now, onOpenChange, fixer, o
   // Carly's note for the person on the shift: on top while it can still be read before or during the shift,
   // then a read-only fact under the times. Only Carly gets it here; Gladys writes hers from the roster.
   const shiftNote = fixer && shift && <ShiftNotesSection shift={shift} me={fixer} settings={settings} onSent={() => onChanged?.()} />
-  const title = `${name} · ${!shift ? 'Not rostered' : shift.type === 'morning' ? 'Morning shift' : 'Night shift'}`
+  const maybe = record.may_cover
+  const typeName = (s: { type: string }) => (s.type === 'morning' ? 'Morning shift' : 'Night shift')
+  const title = `${name} · ${shift ? typeName(shift) : maybe ? `Covering ${shortName(maybe.rostered.full_name)}?` : 'Not rostered'}`
   const subtitle = shift
     ? `${formatDateShort(shift.date)} · ${formatTimeRange(shift.start_time, shift.end_time)}`
-    : `${formatDateShort(record.date)} · Clocked in with no shift on the roster`
+    : maybe
+      ? `${formatDateShort(record.date)} · ${shortName(maybe.rostered.full_name)}'s ${typeName(maybe.shift).toLowerCase()} moves to ${name} if ${shortName(maybe.rostered.full_name)} doesn't clock in`
+      : `${formatDateShort(record.date)} · Clocked in with no shift on the roster`
   const lateCount = photos.filter((p) => p.added_late).length
   const fixButton = 'h-11 rounded-[14px] border border-border px-3.5 text-[15px] font-medium hover:bg-muted active:bg-muted'
 
@@ -116,6 +120,13 @@ export function ShiftRecordSheet({ record, settings, now, onOpenChange, fixer, o
           <div className="overflow-y-auto px-4 pb-2">
             {!ended && shiftNote && <div className="mb-4">{shiftNote}</div>}
             <dl className="divide-y divide-border border-y border-border">
+              {record.cover && (
+                <Fact
+                  label="Covered for"
+                  value={shortName(record.cover.rostered.full_name)}
+                  note={`Rostered to ${shortName(record.cover.rostered.full_name)}. Moved to ${name} at ${formatClock(record.cover.at, tz)}.`}
+                />
+              )}
               <ClockFact label="Clock-in" event={session.clock_in} settings={settings} missing={started ? "Didn't clock in" : 'Not started'} />
               {session.clock_in && <ClockFact label="Clock-out" event={session.clock_out} settings={settings} missing="Still on shift" />}
               {session.worked_min !== null && <Fact label="Worked" value={formatDuration(session.worked_min)} />}

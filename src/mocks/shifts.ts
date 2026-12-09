@@ -82,6 +82,7 @@ export const shiftChanges: ShiftChange[] = [
     changed_by: CARLY,
     changed_at: '2026-11-01T16:20:00+11:00',
     swap_id: 'swap-01',
+    cover_clock_event_id: null,
   },
   {
     id: 'shift-change-02',
@@ -92,6 +93,7 @@ export const shiftChanges: ShiftChange[] = [
     changed_by: CARLY,
     changed_at: '2026-11-03T10:00:00+11:00',
     swap_id: null,
+    cover_clock_event_id: null,
   },
   {
     id: 'shift-change-03',
@@ -102,5 +104,6 @@ export const shiftChanges: ShiftChange[] = [
     changed_by: CARLY,
     changed_at: '2026-11-03T10:00:00+11:00',
     swap_id: null,
+    cover_clock_event_id: null,
   },
 ]

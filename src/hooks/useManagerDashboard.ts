@@ -1,6 +1,6 @@
 // Everything Carly's dashboard shows, loaded through '@/data'. Server time only.
 import { useCallback, useEffect, useState } from 'react'
-import { getCurrentUser, getFlags, getFortnightHours, getNotes, getOpenIssues, getOpenSupplyAlerts, getSettings, getShiftAttendance, getShiftNotes, getShifts, getUnscheduledToday, getUsers, refreshData, serverNow } from '@/data'
+import { getCurrentUser, getFlags, getFortnightHours, getNotes, getOpenIssues, getOpenSupplyAlerts, getSettings, getShiftAttendance, getShiftChanges, getShiftNotes, getShifts, getUnscheduledToday, getUsers, refreshData, serverNow } from '@/data'
 import type { Note, SiteSettings, Timestamp, User } from '@/types'
 import type { FlagView } from '@/components/manager/FlagSheet'
 import type { TodayRow } from '@/components/manager/TodayPanel'
@@ -53,11 +53,14 @@ async function load(): Promise<ManagerDashboard> {
     const forShift = todayNotes.filter((n) => n.shift_id === shift.id)
     const noteSeen = forShift.length === 0 ? null : forShift.every((n) => n.seen_at !== null)
     const startsAt = zonedTimestamp(shift.date, shift.start_time, settings.timezone)
-    if (user) todayRows.push({ id: shift.id, startsAt, shift, user, session: await getShiftAttendance(shift.id), arriveBy, noteSeen })
+    // Came to them as a cover: whose it was.
+    const cover = (await getShiftChanges(shift.id)).filter((c) => c.cover_clock_event_id !== null).at(-1)
+    const coveredFor = cover ? (userById.get(cover.old_value) ?? null) : null
+    if (user) todayRows.push({ id: shift.id, startsAt, shift, user, session: await getShiftAttendance(shift.id), arriveBy, noteSeen, coveredFor, mayCover: null })
   }
   // Clocked in off the roster: on the pass like everyone else, whether or not its flag is resolved.
   for (const r of await getUnscheduledToday(me.id)) {
-    todayRows.push({ id: r.id, startsAt: r.starts_at, shift: null, user: r.user, session: r.session, arriveBy: null, noteSeen: null })
+    todayRows.push({ id: r.id, startsAt: r.starts_at, shift: null, user: r.user, session: r.session, arriveBy: null, noteSeen: null, coveredFor: null, mayCover: r.may_cover?.rostered ?? null })
   }
   todayRows.sort((a, b) => compareTs(a.startsAt, b.startsAt))
 

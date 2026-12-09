@@ -121,8 +121,8 @@ export async function getPhotoUrl(photo: Photo): Promise<string | null> {
 export const uploadPhoto = persisted(photos.uploadPhoto, (l) => l.uploadPhoto)
 export const removePhoto = persisted(photos.removePhoto, (l) => l.removePhoto)
 
-export { getShiftRecord, getShiftRecords, getRecordPeople, getUnscheduledToday } from './records'
-export type { ShiftRecord } from './records'
+export { getShiftRecord, getShiftRecords, getRecordPeople, getUnscheduledToday, getCoveredShifts } from './records'
+export type { ShiftRecord, CoveredShift } from './records'
 
 export { getNotes, getOpenSupplyAlerts, getOpenIssues } from './notes'
 export const addNote = persisted(notes.addNote, (l) => l.addNote)

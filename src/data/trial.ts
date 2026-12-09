@@ -1,6 +1,6 @@
 // Starting the data layer, and the trial-mode controls. With Supabase, start() becomes the auth
 // session check and the trial helpers go away.
-import { closeForgottenSessions } from './dueJobs'
+import { closeForgottenSessions, settleWaitingCovers } from './dueJobs'
 import { clearFiles } from './photoFiles'
 import { clearSaved, MODE, persist, syncServerClock, type DataMode } from './store'
 
@@ -21,10 +21,10 @@ export async function startDataLayer(): Promise<void> {
   runDueJobs()
 }
 
-/** Trial mode: close forgotten sessions now, as the live app's scheduled job would have. */
+/** Trial mode: settle covers and close forgotten sessions now, as the live app's scheduled job would have. */
 export function runDueJobs(): void {
   if (MODE !== 'trial') return
-  if (closeForgottenSessions() > 0) persist()
+  if (settleWaitingCovers() + closeForgottenSessions() > 0) persist()
 }
 
 /** Trial mode: wipe everything saved on this phone (records and photos) and start from the seed. */

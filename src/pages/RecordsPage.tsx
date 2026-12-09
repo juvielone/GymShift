@@ -4,10 +4,12 @@
 // Pinned on top: the person picker, ‹ fortnight › arrows like the Hours sheet, and one summary line.
 // Both choices open the app's own picker sheet, never the browser's dropdown.
 // Time worked off the roster shows as its own "Not rostered" row, with its photos like any shift.
+// A shift someone else covered shows to its rostered person as "Covered by Gladys": their own list, or theirs picked
+// by name. Under "Everyone" only the person who worked it has the row ("Covered for Josh"), so a shift is listed once.
 // Tap a shift for its full record.
 import { useState } from 'react'
 import { Camera, ChevronDown, ChevronLeft, ChevronRight, Clock, MessageSquare, Moon, Sunrise, Users } from 'lucide-react'
-import type { ShiftRecord } from '@/data'
+import type { CoveredShift, ShiftRecord } from '@/data'
 import { useShiftRecords } from '@/hooks/useShiftRecords'
 import { Disc } from '@/components/common/ListParts'
 import { PhotoThumb } from '@/components/home/PhotosRow'
@@ -64,7 +66,7 @@ export function RecordsPage({ onBack }: { onBack: () => void }) {
     )
   }
 
-  const { me, settings, now, today, fortnights, scope, canFix, people, records: all } = data
+  const { me, settings, now, today, fortnights, scope, canFix, people, records: all, covered } = data
   const tz = settings.timezone
   const own = scope === 'own'
   const shown = fortnight ?? fortnights[0]
@@ -78,7 +80,12 @@ export function RecordsPage({ onBack }: { onBack: () => void }) {
   const workedMin = records.reduce((sum, r) => sum + [r.session, ...r.other_sessions].reduce((s, x) => s + (x.worked_min ?? 0), 0), 0)
   const voidedCount = records.reduce((n, r) => n + r.voided.length, 0)
   const noPhotos = records.filter((r) => r.session.clock_in && r.photos.length === 0).length
-  const days = [...new Set(records.map((r) => r.date))]
+  // Covered shifts count nowhere: their rostered person didn't work them.
+  const coveredShown = covered.filter((c) => (own ? c.rostered.id === me.id : chosen !== null && c.rostered.id === chosen.id))
+  const rows = [...records.map((r) => ({ kind: 'record' as const, r })), ...coveredShown.map((c) => ({ kind: 'covered' as const, c }))]
+    .map((x) => ({ ...x, date: x.kind === 'record' ? x.r.date : x.c.date, at: x.kind === 'record' ? x.r.starts_at : x.c.starts_at }))
+    .sort((a, b) => Date.parse(b.at) - Date.parse(a.at))
+  const days = [...new Set(rows.map((x) => x.date))]
   const countFor = (id: string) => all.filter((r) => r.user.id === id).length
   const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`
   const arrow =
@@ -154,7 +161,7 @@ export function RecordsPage({ onBack }: { onBack: () => void }) {
         )}
       </div>
 
-      {records.length === 0 ? (
+      {rows.length === 0 ? (
         <p className="border-b border-border px-1 py-3 text-[15px] text-muted-foreground">
           {chosen ? `No shifts for ${shortName(chosen.full_name)} in this fortnight.` : 'No shifts in this fortnight yet.'}
         </p>
@@ -165,13 +172,19 @@ export function RecordsPage({ onBack }: { onBack: () => void }) {
               {day === today ? 'Today' : formatDateShort(day)}
             </h2>
             <ul>
-              {records
-                .filter((r) => r.date === day)
-                .map((r) => (
-                  <li key={r.id}>
-                    <RecordRow record={r} own={own} tz={tz} now={now} today={today} showVoided={showVoided} onOpen={() => setOpenId(r.id)} />
-                  </li>
-                ))}
+              {rows
+                .filter((x) => x.date === day)
+                .map((x) =>
+                  x.kind === 'record' ? (
+                    <li key={x.r.id}>
+                      <RecordRow record={x.r} own={own} tz={tz} now={now} today={today} showVoided={showVoided} onOpen={() => setOpenId(x.r.id)} />
+                    </li>
+                  ) : (
+                    <li key={x.c.id}>
+                      <CoveredRow item={x.c} own={own} />
+                    </li>
+                  ),
+                )}
             </ul>
           </section>
         ))
@@ -219,6 +232,29 @@ export function RecordsPage({ onBack }: { onBack: () => void }) {
   )
 }
 
+/** A shift its rostered person didn't work because someone covered it. Nothing to open: no hours, no photos. */
+function CoveredRow({ item, own }: { item: CoveredShift; own: boolean }) {
+  const type = item.shift.type === 'morning' ? 'Morning' : 'Night'
+  return (
+    <div className="flex w-full items-center gap-3 border-b border-border px-1 py-3">
+      {own ? (
+        <Disc tone="neutral">{item.shift.type === 'morning' ? <Sunrise /> : <Moon />}</Disc>
+      ) : (
+        <Disc tone="neutral">
+          <span className="text-[15px] font-semibold">{item.rostered.full_name[0]}</span>
+        </Disc>
+      )}
+      <span className="min-w-0 flex-1">
+        <span className="block text-base leading-snug font-medium">
+          {own ? `${type} shift` : shortName(item.rostered.full_name)}
+          {!own && <span className="font-normal text-muted-foreground"> · {type}</span>}
+        </span>
+        <span className="block text-sm leading-snug text-muted-foreground">Covered by {shortName(item.covered_by.full_name)}</span>
+      </span>
+    </div>
+  )
+}
+
 function RecordRow({
   record,
   own,
@@ -237,6 +273,8 @@ function RecordRow({
   onOpen: () => void
 }) {
   const { shift, user, session, photos, notes, flags } = record
+  // Off the roster but maybe covering someone (their no-show time hasn't passed): calm, not "Not rostered".
+  const offRoster = record.may_cover ? `Covering ${shortName(record.may_cover.rostered.full_name)}?` : 'Not rostered'
   const type = !shift ? null : shift.type === 'morning' ? 'Morning' : 'Night'
   const inAt = session.clock_in?.effective_time
   const outAt = session.clock_out?.effective_time
@@ -264,8 +302,8 @@ function RecordRow({
       )}
       <span className="min-w-0 flex-1">
         <span className="block text-base leading-snug font-medium">
-          {own ? (type ? `${type} shift` : 'Not rostered') : shortName(user.full_name)}
-          {!own && <span className="font-normal text-muted-foreground"> · {type ?? 'Not rostered'}</span>}
+          {own ? (type ? `${type} shift` : offRoster) : shortName(user.full_name)}
+          {!own && <span className="font-normal text-muted-foreground"> · {type ?? offRoster}</span>}
         </span>
         <span className={cn('block text-sm leading-snug', missed ? 'text-warn' : 'text-muted-foreground')}>{line}</span>
 
@@ -280,8 +318,9 @@ function RecordRow({
           </span>
         )}
 
-        {(inAt && photos.length === 0) || late > 0 || openFlags.length > 0 || notes.length > 0 || (showVoided && record.voided.length > 0) ? (
+        {(inAt && photos.length === 0) || late > 0 || openFlags.length > 0 || notes.length > 0 || record.cover || (showVoided && record.voided.length > 0) ? (
           <span className="block">
+            {record.cover && <span className={cn(tag, 'bg-muted text-foreground')}>Covered for {shortName(record.cover.rostered.full_name)}</span>}
             {showVoided && record.voided.length > 0 && (
               <span className={cn(tag, 'bg-muted text-muted-foreground line-through')}>
                 {record.voided.length === 1 ? `Voided in ${formatClock(record.voided[0].clock_in.effective_time, tz)}` : `${record.voided.length} voided`}

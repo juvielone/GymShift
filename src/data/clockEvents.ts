@@ -17,7 +17,7 @@ import {
 } from '@/lib/rules'
 import { formatClock } from '@/lib/format'
 import { effectiveTime, openClockIn } from './attendance'
-import { shiftForClockIn } from './clockLinks'
+import { coverShiftFor, settleCovers, shiftForClockIn } from './clockLinks'
 import { raiseFlag } from './flags'
 import { copy, db, newId, requireFreshClock, requireUser, serverNow } from './store'
 
@@ -92,7 +92,11 @@ export async function getShiftToClockInto(userId: Uuid): Promise<Shift | null> {
   return copy(shiftToLink(userId, serverNow()) ?? null)
 }
 
-/** Links to the user's shift in this slot with no clock-in holding it; otherwise unscheduled. Never a second open clock-in. */
+/**
+ * Links to the user's shift in this slot with no clock-in holding it. Otherwise a possible cover (someone else's
+ * shift in the slot nobody has clocked into): taken at once if its no-show time has passed, else it waits with no
+ * flag. Otherwise unscheduled. Never a second open clock-in.
+ */
 export async function clockIn(userId: Uuid, location: ClockLocation): Promise<ClockResult> {
   requireUser(userId)
   await requireFreshClock()
@@ -105,7 +109,13 @@ export async function clockIn(userId: Uuid, location: ClockLocation): Promise<Cl
 
   const { event, flags } = appendEvent(userId, shift?.id ?? null, 'in', location)
   if (!shift) {
-    flags.push(raiseFlag({ user_id: userId, shift_id: null, clock_event_id: event.id, kind: 'unscheduled', detail: 'Clock-in with no rostered shift' }))
+    if (!coverShiftFor(userId, event.server_time)) {
+      flags.push(raiseFlag({ user_id: userId, shift_id: null, clock_event_id: event.id, kind: 'unscheduled', detail: 'Clock-in with no rostered shift' }))
+    } else {
+      // Covered now if the shift's no-show time has passed; otherwise it waits (trial mode's job settles it).
+      const before = new Date(Date.parse(event.server_time) - 1000).toISOString()
+      settleCovers(event.server_time, before)
+    }
   } else {
     // Their own no-show on this shift becomes their late start: the no-show is resolved (by them, by arriving)
     // and the late start is flagged instead, so Carly sees one flag for one late arrival. Someone else's stays open.

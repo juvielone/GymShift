@@ -5,11 +5,14 @@
 // Time worked off the roster (an unscheduled clock-in) is a record too, with no shift: it is paid like any
 // other, so it stays visible after Carly resolves its "not rostered" flag. Its photos hang on the clock-in; it
 // has no notes or extensions.
+// Covers (…26_covers.sql): a shift someone else came for belongs to them, with `cover` saying whose it was. The
+// person it was rostered to sees it in getCoveredShifts() ("Covered by Gladys"), with no hours: they didn't work it.
 import type { CorrectionRequest, DateString, Extension, Flag, Note, Photo, Shift, Timestamp, User, Uuid } from '@/types'
 import { approvedShiftMinutes, compareTs, localDate } from '@/lib/rules'
 import { zonedTimestamp } from '@/lib/format'
 import { isVoided, shiftSession, shiftSessions, unscheduledSessions, voidedSessions, type AttendanceSession, type ClockedSession, type VoidedSession } from './attendance'
 import { isShiftPhoto } from './photos'
+import { possibleCoverOf } from './clockLinks'
 import { canActOn, copy, db, requireUser, roleOf, serverNow } from './store'
 
 export interface ShiftRecord {
@@ -40,6 +43,30 @@ export interface ShiftRecord {
   notes: Note[]
   /** Open and resolved, oldest first. */
   flags: Flag[]
+  /** The shift came to `user` as a cover: who it was rostered to, and when it moved. */
+  cover: { rostered: User; at: Timestamp } | null
+  /** Off the roster and still waiting: the shift this clock-in may be covering, if its person doesn't come. */
+  may_cover: { shift: Shift; rostered: User } | null
+}
+
+/** A shift rostered to `rostered` that `covered_by` came for instead. */
+export interface CoveredShift {
+  /** Distinct from the shift's own record id, which is the person who worked it. */
+  id: string
+  date: DateString
+  starts_at: Timestamp
+  shift: Shift
+  rostered: User
+  covered_by: User
+  at: Timestamp
+}
+
+/** The cover that gave this shift to its person, if it moved by one (the latest, should it ever move twice). */
+function coverOf(shiftId: Uuid) {
+  return db.shiftChanges
+    .filter((c) => c.shift_id === shiftId && c.cover_clock_event_id !== null)
+    .sort((a, b) => compareTs(a.changed_at, b.changed_at))
+    .at(-1)
 }
 
 function canView(viewer: User, userId: Uuid): boolean {
@@ -85,7 +112,15 @@ function build(shift: Shift): ShiftRecord {
       db.flags.filter(onShift),
       (f) => f.created_at,
     ),
+    cover: coverRef(shift.id),
+    may_cover: null,
   }
+}
+
+function coverRef(shiftId: Uuid): ShiftRecord['cover'] {
+  const change = coverOf(shiftId)
+  const rostered = change && db.users.find((u) => u.id === change.old_value)
+  return change && rostered ? { rostered, at: change.changed_at } : null
 }
 
 /** Time off the roster: one counting session with no shift, keyed by its clock-in. */
@@ -110,7 +145,16 @@ function buildUnscheduled(session: ClockedSession): ShiftRecord {
     flags: db.flags
       .filter((f) => f.shift_id === null && f.clock_event_id !== null && eventIds.has(f.clock_event_id))
       .sort((a, b) => compareTs(a.created_at, b.created_at)),
+    cover: null,
+    may_cover: mayCover(session),
   }
+}
+
+function mayCover(session: ClockedSession): ShiftRecord['may_cover'] {
+  const event = db.clockEvents.find((e) => e.id === session.clock_in.id)
+  const shift = event && possibleCoverOf(event)
+  const rostered = shift && db.users.find((u) => u.id === shift.assigned_user_id)
+  return shift && rostered ? { shift, rostered } : null
 }
 
 /** One record, if the viewer may see it: a shift's id, or the clock-in's id for time off the roster. */
@@ -154,6 +198,25 @@ export async function getShiftRecords(input: { viewerId: Uuid; from: DateString;
     return day >= input.from && day <= input.to && (input.userId === undefined || s.user_id === input.userId) && canView(viewer, s.user_id)
   })
   return copy([...shifts.map(build), ...offRoster.map(buildUnscheduled)].sort((a, b) => compareTs(b.starts_at, a.starts_at)))
+}
+
+/**
+ * Shifts rostered to someone the viewer may see that another person covered, between two dates, newest first.
+ * For "My past shifts" and a person's records: the shift is theirs no more, so it isn't among their records.
+ */
+export async function getCoveredShifts(input: { viewerId: Uuid; from: DateString; to: DateString }): Promise<CoveredShift[]> {
+  const viewer = requireUser(input.viewerId)
+  const covered: CoveredShift[] = []
+  for (const shift of db.shifts) {
+    if (shift.status !== 'published' || shift.date < input.from || shift.date > input.to) continue
+    const change = coverOf(shift.id)
+    const rostered = change && db.users.find((u) => u.id === change.old_value)
+    const by = change && db.users.find((u) => u.id === change.new_value)
+    if (!change || !rostered || !by || !canView(viewer, rostered.id)) continue
+    const starts_at = zonedTimestamp(shift.date, shift.start_time, db.settings.timezone)
+    covered.push({ id: `covered:${shift.id}`, date: shift.date, starts_at, shift, rostered, covered_by: by, at: change.changed_at })
+  }
+  return copy(covered.sort((a, b) => compareTs(b.starts_at, a.starts_at)))
 }
 
 /** People whose records the viewer may see (for the filter chips), active first by name. */

@@ -40,4 +40,9 @@ export interface ShiftChange {
   changed_at: Timestamp
   /** Set when the change came from an approved swap/cover. */
   swap_id: Uuid | null
+  /**
+   * Set when the change is a cover: the clock-in of the person who worked the shift. They came while its person
+   * didn't, so the shift moved to them (no approval; …26_covers.sql). `changed_by` is the person who covered.
+   */
+  cover_clock_event_id: Uuid | null
 }

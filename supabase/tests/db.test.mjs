@@ -35,7 +35,7 @@ const AUTH_STUB = `
   create schema auth;
   create table auth.users (id uuid primary key, email text);
   create function auth.uid() returns uuid language sql stable as $$
-    select nullif(current_setting('request.jwt.claims', true)::jsonb ->> 'sub', '')::uuid
+    select nullif(nullif(current_setting('request.jwt.claims', true), '')::jsonb ->> 'sub', '')::uuid
   $$;
   grant usage on schema auth to anon, authenticated;
   grant usage on schema public to anon, authenticated;
@@ -552,6 +552,8 @@ test('the scheduled job flags no-shows and missing clock-outs once, waiting for 
     await clockAt(CARLY, carlyShift, 'out', 25 * 60)
     // Josh, earlier today: an unscheduled clock-in 5 hours ago, never closed → missing clock-out after 3h + 30 min.
     const joshUnscheduled = await clockAt(JOSH, null, 'in', 5 * 60)
+    // Flagged when it was made, as clock_in() does when there's no shift it could be covering.
+    await owner(null, (tx) => tx.query(`insert into flags (kind, user_id, clock_event_id, detail) values ('unscheduled', $1, $2, 'Clock-in with no rostered shift')`, [JOSH, joshUnscheduled]))
     // Kyle: a no-show 5 days ago is too old to flag now.
     await shiftStarting(5 * 24 * 60, 'night', KYLE)
 
@@ -1719,4 +1721,96 @@ test('pay fortnight: the anchor moves to 19 Oct 2026 and every shift is regroupe
   // The change trigger is back on.
   const cancelled = (await db.query(`select id from shifts where status = 'cancelled' limit 1`)).rows[0].id
   await rejects(owner(CARLY, (tx) => tx.query(`update shifts set start_time = '06:00' where id = $1`, [cancelled])), /was cancelled/)
+})
+
+// ---- Covers: whoever clocks in worked the shift (26_covers) ----
+
+/** A clock-in saved `minutesAgo` before now with no shift and no flag yet, as clock_in() leaves a possible cover. */
+async function waitingClockIn(user, minutesAgo) {
+  return owner(null, async (tx) =>
+    (await tx.query(`insert into clock_events (user_id, kind, server_time, location_status) values ($1, 'in', now() - make_interval(mins => $2), 'denied') returning id`, [user, minutesAgo])).rows[0].id,
+  )
+}
+const assigneeOf = async (shift) => (await db.query(`select assigned_user_id from shifts where id = $1`, [shift])).rows[0].assigned_user_id
+const AT_THE_GYM = { lat: GYM.lat, lng: GYM.lng, accuracy: 10 }
+
+test('cover: clocking in after the no-show time takes the shift, logged, with no warnings', async () => {
+  await onFreshDb(async () => {
+    // Josh's night started an hour ago (no-show after 15 min); Kyle came instead.
+    const shift = await shiftAt(60, 'night', JOSH)
+    const r = await clock(KYLE, 'in', AT_THE_GYM)
+    assert.equal(r.event.shift_id, shift)
+    assert.deepEqual(r.flags, [])
+    assert.equal(await assigneeOf(shift), KYLE)
+
+    const [change] = (await db.query(`select field, old_value, new_value, changed_by, cover_clock_event_id from shift_changes where shift_id = $1`, [shift])).rows
+    assert.deepEqual(change, { field: 'assigned_user_id', old_value: JOSH, new_value: KYLE, changed_by: KYLE, cover_clock_event_id: r.event.id })
+    assert.equal((await db.query(`select reason from clock_links where clock_event_id = $1`, [r.event.id])).rows[0].reason, 'Covered Josh Lagos')
+
+    // The job never calls it a no-show; Josh can see who took his shift.
+    await db.query(`select private.raise_due_flags()`)
+    assert.deepEqual(await flagsOn(`shift_id = $1`, [shift]), [])
+    assert.equal((await call(JOSH, `select new_value from shift_changes where shift_id = $1`, [shift]))[0].new_value, KYLE)
+    // Kyle's clock-out lands on the shift as usual.
+    assert.equal((await clock(KYLE, 'out', AT_THE_GYM)).event.shift_id, shift)
+  })
+})
+
+test('cover: before the no-show time it waits calmly, then the job hands the shift over', async () => {
+  await onFreshDb(async () => {
+    // Starts now: Josh may still come, so Kyle's clock-in waits with no flag.
+    const soon = await shiftAt(0, 'night', JOSH)
+    const r = await clock(KYLE, 'in', AT_THE_GYM)
+    assert.equal(r.event.shift_id, null)
+    assert.deepEqual(r.flags, [])
+    await db.query(`select private.raise_due_flags()`)
+    assert.equal(await eventShift(r.event.id), null)
+    assert.deepEqual(await flagsOn(`clock_event_id = $1`, [r.event.id]), [])
+    assert.equal(await assigneeOf(soon), JOSH)
+  })
+  await onFreshDb(async () => {
+    // Kyle came 5 minutes after the start and Josh never did: the job gives Kyle the shift, no no-show for Josh.
+    const shift = await shiftAt(60, 'morning', JOSH)
+    const kyleIn = await waitingClockIn(KYLE, 55)
+    await db.query(`select private.raise_due_flags()`)
+    assert.equal(await assigneeOf(shift), KYLE)
+    assert.equal(await eventShift(kyleIn), shift)
+    assert.deepEqual(await flagsOn(`shift_id = $1 or clock_event_id = $2`, [shift, kyleIn]), [])
+    assert.equal((await db.query(`select changed_by from shift_changes where shift_id = $1`, [shift])).rows[0].changed_by, KYLE)
+  })
+})
+
+test('cover: an open no-show is closed with who covered', async () => {
+  await onFreshDb(async () => {
+    const shift = await shiftAt(60, 'night', JOSH)
+    await db.query(`select private.raise_due_flags()`)
+    await clock(KYLE, 'in', AT_THE_GYM)
+    const [noShow] = await flagsOn(`shift_id = $1 and kind = 'no_show'`, [shift])
+    assert.equal(noShow.resolved_by, KYLE)
+    assert.equal(noShow.resolved_note, 'Covered by Kyle')
+  })
+})
+
+test('not a cover: the rostered person came, or two shifts could be the one', async () => {
+  await onFreshDb(async () => {
+    // Josh came after all (10 min after Kyle): Kyle's time is off the roster.
+    const shift = await shiftAt(60, 'night', JOSH)
+    const kyleIn = await waitingClockIn(KYLE, 55)
+    await owner(null, (tx) => tx.query(`insert into clock_events (user_id, shift_id, kind, server_time, location_status) values ($1, $2, 'in', now() - interval '50 minutes', 'denied')`, [JOSH, shift]))
+    await db.query(`select private.raise_due_flags()`)
+    assert.equal(await assigneeOf(shift), JOSH)
+    assert.equal(await eventShift(kyleIn), null)
+    assert.deepEqual((await flagsOn(`clock_event_id = $1`, [kyleIn])).map((f) => f.kind), ['unscheduled'])
+  })
+  await onFreshDb(async () => {
+    // Josh and Gladys were both rostered then (one Morning, one Night, at the same time) and neither came: we can't
+    // tell whose shift Kyle took.
+    const josh = await shiftAt(60, 'night', JOSH)
+    const gladys = await shiftAt(60, 'morning', GLADYS)
+    const r = await clock(KYLE, 'in', AT_THE_GYM)
+    assert.equal(r.event.shift_id, null)
+    assert.deepEqual(r.flags.map((f) => f.kind), ['unscheduled'])
+    assert.equal(await assigneeOf(josh), JOSH)
+    assert.equal(await assigneeOf(gladys), GLADYS)
+  })
 })

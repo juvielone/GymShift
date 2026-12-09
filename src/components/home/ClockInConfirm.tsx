@@ -17,7 +17,9 @@ export function ClockInConfirm({ open, onOpenChange, startLabel, onConfirm }: Pr
         <DrawerHeader className="text-left group-data-[vaul-drawer-direction=bottom]/drawer-content:text-left">
           <DrawerTitle className="text-xl font-semibold">{startLabel ? 'Clock in now?' : 'Clock in anyway?'}</DrawerTitle>
           <DrawerDescription className="text-[15px]">
-            {startLabel ? `Your shift starts at ${startLabel}.` : "You're not on the roster today."} If you clock in, Carly will check it.
+            {startLabel
+              ? `Your shift starts at ${startLabel}. If you clock in, Carly will check it.`
+              : "You're not on the roster now. Covering for someone? Clock in as usual: if they don't come, their shift moves to you."}
           </DrawerDescription>
         </DrawerHeader>
         <DrawerFooter>
