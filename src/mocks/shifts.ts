@@ -6,7 +6,7 @@ import { CARLY, FORTNIGHT_START, GLADYS, ANGEL, JOSH, KYLE, GINO, shiftId } from
 const roster: [string, string, string][] = [
   ['2026-11-02', JOSH, GINO],
   ['2026-11-03', KYLE, ANGEL], // night: Gladys released for cover, Angel picked it up (swap-01)
-  ['2026-11-04', GLADYS, JOSH],
+  ['2026-11-04', GLADYS, JOSH], // morning: rostered to Josh, Gladys covered it (shift-change-04)
   ['2026-11-05', GINO, KYLE],
   ['2026-11-06', ANGEL, GLADYS],
   ['2026-11-07', JOSH, GINO],
@@ -105,5 +105,17 @@ export const shiftChanges: ShiftChange[] = [
     changed_at: '2026-11-03T10:00:00+11:00',
     swap_id: null,
     cover_clock_event_id: null,
+  },
+  {
+    // A cover: Josh didn't come and Gladys did, so at his no-show time (7:00 am + 90 min) the shift moved to her.
+    id: 'shift-change-04',
+    shift_id: shiftId('2026-11-04', 'morning'),
+    field: 'assigned_user_id',
+    old_value: JOSH,
+    new_value: GLADYS,
+    changed_by: GLADYS,
+    changed_at: '2026-11-04T08:30:00+11:00',
+    swap_id: null,
+    cover_clock_event_id: 'ce-11',
   },
 ]

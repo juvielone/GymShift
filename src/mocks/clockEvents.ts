@@ -9,7 +9,8 @@ import { GLADYS, ANGEL, JOSH, KYLE, GINO, shiftId } from './ids'
 //                        automatically at the 10:00 am end at noon (ce-06), notice not answered yet
 //  3 Nov 1–2 pm   Gino  unscheduled visit to restock → unscheduled flag (open), hours still counted
 //  3 Nov night    Angel   poor GPS (260 m ±140 m) → NOT flagged; 3h 25m with approved 25-min extension → NOT flagged
-//  4 Nov morning  Gladys    location permission denied → still saved, no-location flag (open)
+//  4 Nov morning  Gladys    covered Josh's shift (Josh didn't come; it moved to her at 8:30 am, shift-change-04);
+//                        location permission denied → still saved, no-location flag (open)
 //  4 Nov 1:20 pm  Kyle  tapped Clock in at home; "This was a mistake" at 1:31 clocked him out → void request pending
 //  4 Nov night    Josh  starts at 7:00 pm, not clocked in yet (clock in and out live to test)
 // Extra-time cards (Requests), from the fortnight before:
