@@ -8,7 +8,7 @@ import type { NoteTag, Shift, SiteSettings, Timestamp } from '@/types'
 import { Drawer, DrawerContent, DrawerDescription, DrawerFooter, DrawerHeader, DrawerTitle } from '@/components/ui/drawer'
 import { Textarea } from '@/components/ui/textarea'
 import { formatClock, zonedTimestamp } from '@/lib/format'
-import { compareTs } from '@/lib/rules'
+import { addDays, compareTs, latestArriveBy } from '@/lib/rules'
 import { cn } from '@/lib/utils'
 
 const TOPICS: { tag: NoteTag; label: string; icon: ReactNode }[] = [
@@ -19,7 +19,14 @@ const TOPICS: { tag: NoteTag; label: string; icon: ReactNode }[] = [
 ]
 const SUPPLIES = ['Toilet paper', 'Hand soap', 'Paper towels', 'Bin bags', 'Floor cleaner', 'Spray bottles']
 const ISSUES = ['Spill or mess', 'Something is broken', 'Blocked toilet or drain', 'Unsafe area']
-const LATE_MIN = [5, 10, 15, 30]
+// About how late; 'pick' opens a time box. Whatever they choose is when Carly expects them, and "far from start" is
+// measured from it (expectedArrival() in src/lib/rules.ts).
+const LATE: { min: number | 'pick'; label: string }[] = [
+  { min: 15, label: '15 min' },
+  { min: 30, label: '30 min' },
+  { min: 60, label: '1 hour' },
+  { min: 'pick', label: 'Pick a time' },
+]
 
 export interface NoteSent {
   tag: NoteTag
@@ -45,7 +52,8 @@ export function NoteSheet({ open, onOpenChange, shift, beforeClockIn, userId, se
   const [tag, setTag] = useState<NoteTag>(firstTopic)
   const [items, setItems] = useState<string[]>([])
   const [issue, setIssue] = useState<string | null>(null)
-  const [lateMin, setLateMin] = useState<number | null>(null)
+  const [lateMin, setLateMin] = useState<number | 'pick' | null>(null)
+  const [lateTime, setLateTime] = useState('')
   const [text, setText] = useState('')
   const [sending, setSending] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -55,6 +63,7 @@ export function NoteSheet({ open, onOpenChange, shift, beforeClockIn, userId, se
     setItems([])
     setIssue(null)
     setLateMin(null)
+    setLateTime('')
     setText('')
     setError(null)
   }
@@ -62,7 +71,10 @@ export function NoteSheet({ open, onOpenChange, shift, beforeClockIn, userId, se
   // Late from the shift's start, or from now if the start has already passed.
   const start = zonedTimestamp(shift.date, shift.start_time, settings.timezone)
   const lateFrom = compareTs(now, start) > 0 ? now : start
-  const arriveBy = lateMin ? new Date(Date.parse(lateFrom) + lateMin * 60_000).toISOString() : null
+  const latest = latestArriveBy(shift, settings)
+  const picked = lateMin === 'pick' ? pickedArrival(lateTime, shift.date, lateFrom, latest, settings.timezone) : null
+  const arriveBy =
+    typeof lateMin === 'number' ? new Date(Date.parse(lateFrom) + lateMin * 60_000).toISOString() : picked && 'at' in picked ? picked.at : null
 
   const extra = text.trim()
   const body =
@@ -71,8 +83,8 @@ export function NoteSheet({ open, onOpenChange, shift, beforeClockIn, userId, se
       : tag === 'issue'
         ? [issue, extra].filter(Boolean).join('. ')
         : tag === 'running_late'
-          ? lateMin
-            ? `About ${lateMin} min late${extra ? `. ${extra}` : ''}`
+          ? arriveBy
+            ? `${typeof lateMin === 'number' ? `About ${LATE.find((l) => l.min === lateMin)?.label} late` : `Arriving about ${formatClock(arriveBy, settings.timezone)}`}${extra ? `. ${extra}` : ''}`
             : ''
           : extra
   const ready = body.length > 0 && (tag !== 'running_late' || arriveBy !== null)
@@ -150,15 +162,35 @@ export function NoteSheet({ open, onOpenChange, shift, beforeClockIn, userId, se
           {tag === 'running_late' && (
             <fieldset>
               <legend className="mb-2 text-sm font-medium">About how late?</legend>
-              <div className="grid grid-cols-4 gap-2">
-                {LATE_MIN.map((m) => (
-                  <button key={m} type="button" aria-pressed={lateMin === m} onClick={() => setLateMin(m)} className={cn(chip(lateMin === m), 'justify-center px-0')}>
-                    {m} min
+              <div className="grid grid-cols-2 gap-2">
+                {LATE.map((l) => (
+                  <button key={l.label} type="button" aria-pressed={lateMin === l.min} onClick={() => setLateMin(l.min)} className={cn(chip(lateMin === l.min), 'justify-center')}>
+                    {l.label}
                   </button>
                 ))}
               </div>
-              <p className="mt-2 text-sm text-muted-foreground">
-                {arriveBy ? `Carly will see: arriving about ${formatClock(arriveBy, settings.timezone)}.` : 'Your time starts when you clock in.'}
+              {lateMin === 'pick' && (
+                <div className="mt-3">
+                  <label htmlFor="late-time" className="mb-2 block text-sm font-medium">
+                    I'll be there about
+                  </label>
+                  <input
+                    id="late-time"
+                    type="time"
+                    value={lateTime}
+                    onChange={(e) => setLateTime(e.target.value)}
+                    className="h-14 w-full rounded-xl border border-border bg-background px-4 text-lg"
+                  />
+                </div>
+              )}
+              <p className={cn('mt-2 text-sm', picked && 'problem' in picked ? 'text-warn' : 'text-muted-foreground')}>
+                {picked && 'problem' in picked
+                  ? picked.problem === 'early'
+                    ? `Pick a time after ${formatClock(lateFrom, settings.timezone)}.`
+                    : `That's after ${formatClock(latest, settings.timezone)}, too late for this shift. Tell Carly in a note instead.`
+                  : arriveBy
+                    ? `Carly will see: arriving about ${formatClock(arriveBy, settings.timezone)}.`
+                    : 'Your time starts when you clock in.'}
               </p>
             </fieldset>
           )}
@@ -194,4 +226,18 @@ export function NoteSheet({ open, onOpenChange, shift, beforeClockIn, userId, se
       </DrawerContent>
     </Drawer>
   )
+}
+
+/**
+ * The arrival time a picked clock time means: on the shift's day, or the next day when that has already passed
+ * (a night shift's "12:30 am"). Not before `from` (the start, or now if later), not after `latest`.
+ */
+function pickedArrival(time: string, date: string, from: Timestamp, latest: Timestamp, tz: string): { at: Timestamp } | { problem: 'early' | 'late' } | null {
+  if (!/^\d{2}:\d{2}/.test(time)) return null
+  const sameDay = zonedTimestamp(date, time, tz)
+  const at = compareTs(sameDay, from) > 0 ? sameDay : zonedTimestamp(addDays(date, 1), time, tz)
+  if (compareTs(at, latest) <= 0) return { at }
+  // Out of range: a time up to 12 hours before `from` was meant as early ("6 pm" for a 7 pm start), anything else as late.
+  const before = Date.parse(from) - Date.parse(sameDay)
+  return { problem: before >= 0 && before < 12 * 3_600_000 ? 'early' : 'late' }
 }

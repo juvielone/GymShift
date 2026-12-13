@@ -2,7 +2,7 @@
 // mock data layer now and by Supabase functions/RLS helpers later.
 // Every threshold comes from SiteSettings; never hardcode 150 m, 3h, 3.5h, etc.
 import type { Extension, Shift, SiteSettings, Timestamp } from '@/types'
-import { zonedTimestamp } from './format'
+import { formatClock, zonedTimestamp } from './format'
 
 /** Whole minutes between two timestamps. Never clamps or rounds down to the rostered length. */
 export function minutesBetween(start: Timestamp, end: Timestamp): number {
@@ -107,8 +107,23 @@ export function canRemoveOwnPhoto(uploadedAt: Timestamp, now: Timestamp, setting
  * flagged; paid time starts at clock-in, so nothing needs cutting.
  */
 export function noShowDueAt(shiftStart: Timestamp, arriveBy: Timestamp | null, settings: SiteSettings): Timestamp {
-  const from = arriveBy !== null && compareTs(arriveBy, shiftStart) > 0 ? arriveBy : shiftStart
-  return plusMinutes(from, settings.no_show_after_min)
+  return plusMinutes(expectedArrival(shiftStart, arriveBy), settings.no_show_after_min)
+}
+
+/**
+ * The latest arrival time a "running late" note may give: the shift's start plus shift_link_window_min. A clock-in
+ * any later wouldn't belong to the shift (add_note() in …27_running_late_eta.sql).
+ */
+export function latestArriveBy(shift: Pick<Shift, 'date' | 'start_time'>, settings: SiteSettings): Timestamp {
+  return plusMinutes(shiftStartAt(shift, settings), settings.shift_link_window_min)
+}
+
+/**
+ * When the person is expected: the rostered start, or the later time they gave in a "running late" note.
+ * "Far from start" is measured from this (private.expected_arrival() in …27_running_late_eta.sql).
+ */
+export function expectedArrival(shiftStart: Timestamp, arriveBy: Timestamp | null): Timestamp {
+  return arriveBy !== null && compareTs(arriveBy, shiftStart) > 0 ? arriveBy : shiftStart
 }
 
 /**
@@ -138,10 +153,21 @@ export function minutesFromStart(clockIn: Timestamp, shiftStart: Timestamp): num
 
 /**
  * A clock-in this far from the rostered start, early or late, is flagged (and the phone asks first).
- * Flag only: it always saves. Mirrors clock_in() in 12_attendance_fixes.sql.
+ * Flag only: it always saves. Pass expectedArrival() as the start. Mirrors clock_in() in …27_running_late_eta.sql.
  */
 export function isOffStart(clockIn: Timestamp, shiftStart: Timestamp, settings: SiteSettings): boolean {
   return Math.abs(minutesFromStart(clockIn, shiftStart)) > settings.start_mismatch_min
+}
+
+/**
+ * The "far from start" flag's text: "Clock-in 2h 0m after the 9:00 pm start", or, measured from a time they gave,
+ * "Clock-in 2h 0m after the 10:30 pm they gave (start 9:00 pm)" (private.start_gap_detail()).
+ */
+export function startGapDetail(clockIn: Timestamp, shiftStart: Timestamp, expected: Timestamp, settings: SiteSettings): string {
+  const off = minutesFromStart(clockIn, expected)
+  const tz = settings.timezone
+  const from = expected === shiftStart ? `${formatClock(shiftStart, tz)} start` : `${formatClock(expected, tz)} they gave (start ${formatClock(shiftStart, tz)})`
+  return `Clock-in ${formatMinutes(Math.abs(off))} ${off < 0 ? 'before' : 'after'} the ${from}`
 }
 
 /**

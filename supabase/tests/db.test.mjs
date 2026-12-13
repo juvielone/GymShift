@@ -250,9 +250,9 @@ test('a shift someone clocked into keeps its owner and stays on the roster', asy
 })
 
 test('a shift moved to another date gets that date’s fortnight', async () => {
-  const shift = await addShift({ date: '2026-11-20', type: 'night', user: JOSH, publish: false })
+  const shift = await addShift({ date: '2027-11-20', type: 'night', user: JOSH, publish: false })
   const { rows } = await db.query(`select fortnight_start::text from shifts where id = $1`, [shift])
-  assert.equal(rows[0].fortnight_start, '2026-11-09')
+  assert.equal(rows[0].fortnight_start, '2027-11-08')
 })
 
 test('a request is decided once, and only the decision changes', async () => {
@@ -429,7 +429,8 @@ test('notes: cleaners note their own shift, running late needs a time, only Carl
     assert.equal(supplies.arrive_by, null)
     await note(JOSH, 'Leak in the men’s showers', 'issue')
     await note(JOSH, 'All good tonight')
-    const late = await note(JOSH, 'Train delay', 'running_late', '2030-01-01T09:15:00Z')
+    const startAt = (await db.query(`select private.shift_start_at(s, 'Australia/Sydney') as t from shifts s where s.id = $1`, [shift.id])).rows[0].t
+    const late = await note(JOSH, 'Train delay', 'running_late', new Date(startAt.getTime() + 15 * 60_000).toISOString())
     assert.ok(late.arrive_by)
     // An arrival time only belongs on a running-late note.
     assert.equal((await note(JOSH, 'FYI', 'general', '2030-01-01T09:15:00Z')).arrive_by, null)
@@ -1812,5 +1813,45 @@ test('not a cover: the rostered person came, or two shifts could be the one', as
     assert.deepEqual(r.flags.map((f) => f.kind), ['unscheduled'])
     assert.equal(await assigneeOf(josh), JOSH)
     assert.equal(await assigneeOf(gladys), GLADYS)
+  })
+})
+
+// ---- Running late with a time (…27_running_late_eta.sql) ----
+
+async function lateNote(who, shift, minutesAfterStart, body = 'Train delay') {
+  const at = await sqlTime(`(select private.shift_start_at(s, 'Australia/Sydney') + make_interval(mins => $2) from shifts s where s.id = $1)`, [shift, minutesAfterStart])
+  return one(who, `select * from public.add_note($1, $2, 'running_late', $3)`, [shift, body, at])
+}
+
+test('running late: far from start is measured from the time they gave', async () => {
+  await onFreshDb(async () => {
+    // Josh's night started 2h 30m ago; he said he'd be 2h 20m late and came 10 minutes after that: no flag.
+    const shift = await shiftAt(150, 'night', JOSH)
+    await lateNote(JOSH, shift, 140)
+    const r = await clock(JOSH, 'in', AT_THE_GYM)
+    assert.equal(r.event.shift_id, shift)
+    assert.deepEqual(r.flags, [])
+  })
+  await onFreshDb(async () => {
+    // He said 30 minutes and came 2h 30m after the start: 2h after the time he gave, flagged with both times.
+    const shift = await shiftAt(150, 'night', JOSH)
+    await lateNote(JOSH, shift, 30)
+    const r = await clock(JOSH, 'in', AT_THE_GYM)
+    assert.match(r.flags.find((f) => f.kind === 'off_start').detail, /^Clock-in (1h 59m|2h 0m|2h 1m) after the \d{1,2}:\d\d [ap]m they gave \(start \d{1,2}:\d\d [ap]m\)$/)
+  })
+  await onFreshDb(async () => {
+    // Someone else's note on the shift doesn't move Josh's expected start.
+    const shift = await shiftAt(150, 'night', JOSH)
+    await lateNote(CARLY, shift, 140, 'Josh called')
+    const r = await clock(JOSH, 'in', AT_THE_GYM)
+    assert.match(r.flags.find((f) => f.kind === 'off_start').detail, /^Clock-in 2h (29|30|31)m after the \d{1,2}:\d\d [ap]m start$/)
+  })
+})
+
+test('running late: a time past the shift’s slot is refused', async () => {
+  await onFreshDb(async () => {
+    const shift = await shiftAt(-30, 'night', JOSH)
+    assert.ok((await lateNote(JOSH, shift, 360)).arrive_by)
+    await rejects(lateNote(JOSH, shift, 361), /too late for this shift/)
   })
 })

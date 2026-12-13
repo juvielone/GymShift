@@ -7,8 +7,7 @@
 // Covers (…26_covers.sql): someone clocks in for another person's shift in the slot. It waits calmly until that
 // shift's no-show time; if its person still hasn't come, the shift moves to whoever did (logged as their change).
 import type { ClockEvent, Shift, Timestamp, Uuid } from '@/types'
-import { approvedShiftMinutes, compareTs, formatMinutes, isInShiftWindow, isOffStart, isOverApproved, minutesBetween, minutesFromStart, noShowDueAt, shiftStartAt } from '@/lib/rules'
-import { formatClock } from '@/lib/format'
+import { approvedShiftMinutes, compareTs, expectedArrival, formatMinutes, isInShiftWindow, isOffStart, isOverApproved, minutesBetween, noShowDueAt, shiftStartAt, startGapDetail } from '@/lib/rules'
 import { effectiveTime, hasPendingVoid, isVoided, pairedOut } from './attendance'
 import { raiseFlag } from './flags'
 import { db, newId } from './store'
@@ -59,18 +58,19 @@ function linkClockIn(clockIn: ClockEvent, shift: Shift, by: Uuid | null, reason:
     answer((f) => f.shift_id === shift.id && f.kind === 'no_show' && f.user_id === clockIn.user_id, 'Clocked in')
   }
 
-  // Far from the rostered start: only if the start was on the roster when they clocked in.
+  // Far from the expected start (the rostered one, or the time they gave): only if the start was on the roster
+  // when they clocked in.
   const at = effectiveTime(clockIn)
   const start = shiftStartAt(shift, db.settings)
+  const expected = expectedArrival(start, lateArriveBy(shift, clockIn.server_time))
   const known = noticedAt(shift)
-  if (!cover && isOffStart(at, start, db.settings) && known !== null && compareTs(known, at) <= 0) {
-    const off = minutesFromStart(at, start)
+  if (!cover && isOffStart(at, expected, db.settings) && known !== null && compareTs(known, at) <= 0) {
     raiseFlag({
       user_id: clockIn.user_id,
       shift_id: shift.id,
       clock_event_id: clockIn.id,
       kind: 'off_start',
-      detail: `Clock-in ${formatMinutes(Math.abs(off))} ${off < 0 ? 'before' : 'after'} the ${formatClock(start, db.settings.timezone)} start`,
+      detail: startGapDetail(at, start, expected, db.settings),
     })
   }
 
@@ -128,11 +128,20 @@ const hasClockEvents = (shiftId: Uuid) => db.clockEvents.some((e) => e.shift_id 
 
 /** The shift's no-show time: its start, or a later "running late" time, plus the window (private.no_show_due()). */
 export function shiftNoShowDue(shift: Shift): Timestamp {
+  return noShowDueAt(shiftStartAt(shift, db.settings), lateArriveBy(shift), db.settings)
+}
+
+/**
+ * The time given in the newest "running late" note by the person on the shift, written no later than `before`
+ * (a clock-in), or null (the subquery in private.expected_arrival() / private.no_show_due()).
+ */
+export function lateArriveBy(shift: Shift, before?: Timestamp): Timestamp | null {
   const late = db.notes
     .filter((n) => n.shift_id === shift.id && n.user_id === shift.assigned_user_id && n.tag === 'running_late')
+    .filter((n) => before === undefined || compareTs(n.created_at, before) <= 0)
     .sort((a, b) => compareTs(a.created_at, b.created_at))
     .at(-1)
-  return noShowDueAt(shiftStartAt(shift, db.settings), late?.arrive_by ?? null, db.settings)
+  return late?.arrive_by ?? null
 }
 
 /**

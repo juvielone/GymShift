@@ -119,7 +119,8 @@ function chapters(s: SiteSettings): Chapter[] {
           q: "I'm running late",
           a: [
             `You don't need to tell anyone if you'll be there within ${formatDuration(s.start_mismatch_min)} of your start. You still work your full ${formatDuration(s.standard_shift_min)} from when you clock in.`,
-            'Later than that? Before your shift, tap the note row under your shift, then Running late, and pick about how late. Your manager will see when you expect to arrive.',
+            'Later than that? Before your shift, tap the note row under your shift, then Running late, and pick about how late (15 min, 30 min, 1 hour) or a time. Your manager will see when you expect to arrive.',
+            `Your start is then counted from the time you gave: arriving within ${formatDuration(s.start_mismatch_min)} of it is fine.`,
           ],
         },
         {

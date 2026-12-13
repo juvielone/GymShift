@@ -6,18 +6,19 @@ import {
   approvedShiftMinutes,
   compareTs,
   distanceMetres,
+  expectedArrival,
   formatMinutes,
   isOffSite,
   isOffStart,
   isOverWithoutExtension,
   isShortSession,
   minutesBetween,
-  minutesFromStart,
   shiftStartAt,
+  startGapDetail,
 } from '@/lib/rules'
 import { formatClock } from '@/lib/format'
 import { effectiveTime, openClockIn } from './attendance'
-import { coverShiftFor, settleCovers, shiftForClockIn } from './clockLinks'
+import { coverShiftFor, lateArriveBy, settleCovers, shiftForClockIn } from './clockLinks'
 import { raiseFlag } from './flags'
 import { copy, db, newId, requireFreshClock, requireUser, serverNow } from './store'
 
@@ -125,11 +126,11 @@ export async function clockIn(userId: Uuid, location: ClockLocation): Promise<Cl
       f.resolved_by = userId
       f.resolved_note = 'Clocked in'
     }
-    // Far from the rostered start, early or late: flag only.
+    // Far from the expected start (the rostered one, or the later time they gave), early or late: flag only.
     const start = shiftStartAt(shift, db.settings)
-    if (noShows.length > 0 || isOffStart(event.server_time, start, db.settings)) {
-      const off = minutesFromStart(event.server_time, start)
-      const detail = `Clock-in ${formatMinutes(Math.abs(off))} ${off < 0 ? 'before' : 'after'} the ${formatClock(start, db.settings.timezone)} start`
+    const expected = expectedArrival(start, lateArriveBy(shift, event.server_time))
+    if (noShows.length > 0 || isOffStart(event.server_time, expected, db.settings)) {
+      const detail = startGapDetail(event.server_time, start, expected, db.settings)
       flags.push(raiseFlag({ user_id: userId, shift_id: shift.id, clock_event_id: event.id, kind: 'off_start', detail }))
     }
   }

@@ -1,6 +1,6 @@
 import type { Note, NoteTag, Timestamp, Uuid } from '@/types'
 import { copy, db, newId, requireUser, roleOf, serverNow } from './store'
-import { compareTs } from '@/lib/rules'
+import { compareTs, latestArriveBy } from '@/lib/rules'
 
 export async function getNotes(filter: { shiftId?: Uuid; userId?: Uuid; tag?: NoteTag; open?: boolean } = {}): Promise<Note[]> {
   return copy(
@@ -39,6 +39,9 @@ export async function addNote(input: { shiftId: Uuid; userId: Uuid; body: string
   if (!body) throw new Error('A note needs some text')
   const tag = input.tag ?? null
   if (tag === 'running_late' && !input.arriveBy) throw new Error('Say about when you will arrive')
+  if (tag === 'running_late' && input.arriveBy && compareTs(input.arriveBy, latestArriveBy(shift, db.settings)) > 0) {
+    throw new Error("That's too late for this shift. Tell your manager instead.")
+  }
   const row: Note = {
     id: newId('note'),
     shift_id: shift.id,
